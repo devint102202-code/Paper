@@ -3,6 +3,7 @@
 import argparse, csv, json, math, os
 from datetime import datetime, timezone
 from pathlib import Path
+from paper_common import long_daily_exit
 
 UNIVERSE = ['SPY','QQQ','IWM','XLF','XLV','XLY','XLP','RSP','SMH','XLE','XLK','XLI','XLB','XLU','XLC','DIA','EEM','EFA','TLT','GLD','SLV','IBB','XBI','KRE','IYR','VNQ','GDX','ARKK','VTI','SOXX']
 CAPITAL=500.0; ACCOUNT_CASH=625.0; RESERVE=125.0; MAX_EXPOSURE=400.0; MAX_POSITIONS=2
@@ -36,9 +37,12 @@ def evaluate(bars,spy):
     relvol=bars[-1]['volume']/volavg if volavg else 0
     strength=close/bars[-21]['close']-spy[-1]['close']/spy[-21]['close']
     rsi=rsi14(bars)
-    qualified=(market and close>high20 and close>ma20>ma50 and relvol>=1.5 and 50<=rsi<=75 and strength>0)
+    tests=dict(market_trend=market,breakout=close>high20,price_trend=close>ma20>ma50,
+               volume=relvol>=1.5,rsi=50<=rsi<=75,relative_strength=strength>0)
+    failed=[name for name,passed in tests.items() if not passed]
+    qualified=not failed
     stop=round(min(x['low'] for x in bars[-10:])*0.997,2)
-    return dict(date=bars[-1]['date'],close=close,ma20=ma20,ma50=ma50,market_pass=market,high20=high20,relative_volume=round(relvol,3),rsi=round(rsi,2),relative_strength=round(strength,5),stop=stop,qualified=qualified)
+    return dict(date=bars[-1]['date'],close=close,ma20=ma20,ma50=ma50,market_pass=market,high20=high20,relative_volume=round(relvol,3),rsi=round(rsi,2),relative_strength=round(strength,5),stop=stop,qualified=qualified,failed=failed)
 
 def run(folder,state_path):
     if os.getenv('LIVE_TRADING') or os.getenv('ROBINHOOD_TOKEN'):
@@ -60,11 +64,8 @@ def run(folder,state_path):
         if not b or b[-1]['date']!=today:continue
         candle=b[-1]
         if candle['date']<=p['entry_date']:continue
-        exit_price=None;reason=None
-        if candle['open']<=p['stop']:exit_price=candle['open'];reason='gap_below_stop'
-        elif candle['low']<=p['stop']:exit_price=p['stop'];reason='stop'
-        elif candle['open']>=p['target']:exit_price=candle['open'];reason='gap_above_target'
-        elif candle['high']>=p['target']:exit_price=p['target'];reason='target'
+        exit_price,reason=long_daily_exit(candle,p['stop'],p['target'])
+        reason={'gap_stop':'gap_below_stop','gap_target':'gap_above_target'}.get(reason,reason)
         if exit_price is not None:
             proceeds=round(p['qty']*exit_price,2);cost=round(p['qty']*p['entry'],2);pnl=round(proceeds-cost,2)
             state['cash']=round(state['cash']+proceeds,2);state['realized_pnl']=round(state['realized_pnl']+pnl,2)
